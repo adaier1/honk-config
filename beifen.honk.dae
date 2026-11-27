@@ -2,10 +2,6 @@
 # config.dae
 # Load all honk files placed in ./config.d/.
 
-include {
-    config.d/*.dae
-}
-
 global {
     log_level: warn
     check_interval: 600s
@@ -17,6 +13,7 @@ global {
     data_dir: '/etc/honk'
     log_file: '/var/log/honk/honk.log'
     store_subscribe: true
+    # if u not using dns bind, set dial_mode to domain++ prefer
     dial_mode: domain
     bootstrap_resolver: '223.5.5.5:53'
     tcp_check_url: 'https://www.gstatic.com/generate_204'
@@ -30,78 +27,93 @@ assets {
         geoip: 'https://raw.githubusercontent.com/QiuSimons/geoip-moedove/refs/heads/main/geoip.dat'
     }
 }
-
 subscription {
-
     liangxinyun: {
-
         url: ''
         route: direct
         interval: 24h
     }
 }
-# 4. 策略组
+
 group {
     shoudon {
         filter: !name(direct, block)
         filter: subtag(liangxinyun)
         policy: select
-        default: '🇯🇵日本专线02|BGP|流媒体'
+        default: ''
         interrupt_connections: true
     }
     JP {
-        filter: name('🇯🇵日本专线01|BGP|流媒体')
-        filter: name('🇯🇵日本专线02|BGP|流媒体')
-        filter: name('🇯🇵日本专线04|BGP|流媒体')
-        filter: name('🇯🇵日本专线03|BGP|流媒体')
-        policy: min_moving_avg
-        interrupt_connections: false
+        
+        policy: score
+        interrupt_connections: true
     }
 }
+# api.dae
+# Configure API access for HONK dashboards and controllers.
 
 experimental {
     native_api {
         enabled: true
         listen: '0.0.0.0:9527'
-        secret: 'adminadmin123'
         ui: '/etc/honk/doona'
         config_write: true
     }
 }
-
 dns {
-     bind: 'tcp+udp://192.168.31.239:53530'
-
+    # 仅供 AdGuard Home 使用
+    bind: 'tcp+udp://192.168.31.239:53530'
+    # ECS 自动识别
     client_subnet: auto
+    # DNS 缓存
     max_cache_size: 50000
+    # 优先 IPv4
     ipversion_prefer: 4
     upstream {
+        # 国内 DNS：直连
         local: 'udp://223.5.5.5:53' -> direct
+        # 国外 DNS：通过 shoudon 代理组
         remote: 'https://dns.google/dns-query' -> shoudon
+        # 内网 DNS
+        lan: 'udp://127.0.0.1:5353' -> direct
     }
+
     routing {
         request {
-            qname(geosite:private) -> local
-            qname(geosite:gfw) -> remote
-            fallback: local
+            # 内网域名交给 dnsmasq
+            qname(suffix: lan) -> lan
+            qname(suffix: home.arpa) -> lan
+            #单独DNS配置
+            qname(suffix: xiaohongshu.com) -> local
+            # 中国大陆域名：国内 DNS
+            qname(geosite: geolocation-cn) -> local
+            # 非中国大陆域名：国外 DNS
+            qname(geosite: geolocation-!cn) -> remote
+            # 未分类域名：默认走国外 DNS
+            fallback: remote
         }
+
         response {
+            # 国外 DNS 返回结果：直接接受
             upstream(remote) -> accept
-            qname(geosite:private) -> accept
-            ip(geoip:cn) -> accept
+            # 私有 IP 直接接受
+            ip(geoip: private) -> accept
+            # 国内 IP：直接接受
+            ip(geoip: cn) -> accept
+            # 国内 DNS 返回非国内 IP：重新走国外 DNS
             fallback: remote
         }
     }
 }
-
-
+# route.dae
 routing {
-
+  # dae presets: the LAN and multicast stay off the proxy
   dip(224.0.0.0/3, 'ff00::/8') -> direct
   domain(suffix: apple.com, suffix: 115.com, suffix: bilibili.com, suffix: fnnas.com, suffix: icloud.com) -> direct
   dip(geoip:private) -> direct
+  # Google China services and mainland games
   domain(geosite:google-cn, geosite:category-games@cn) -> direct
+  # Mainland China
   domain(geosite:cn) -> direct
   dip(geoip:cn) -> direct
   fallback: shoudon
-}
